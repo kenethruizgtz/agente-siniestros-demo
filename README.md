@@ -77,4 +77,4 @@ app.py             FastAPI app: /api/chat, /api/metricas
 
 - The backend is simulated; a real integration needs idempotent claim creation and retries.
 - The eval set is written by me. Next: sample real (anonymised) transcripts and add an LLM judge calibrated against human labels for tone and clarity.
-- Traces are logged to stdout; next is OpenTelemetry export so cost and latency show per step.
+- Tokens and latency are measured per conversation only. Next: OpenTelemetry traces so cost and latency show per step.
