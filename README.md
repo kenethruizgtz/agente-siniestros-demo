@@ -1,48 +1,80 @@
-# Agente de siniestros: demo para indigo.ai
+# Insurance claims agent with evals, PII masking and human handoff
 
-Asistente de atención al cliente de una aseguradora ficticia (Seguros Atlántico).
-- Un router clasifica la intención con salida estructurada.
-- Dos especialistas (siniestros y pólizas) usan herramientas sobre una API simulada.
-- Hay traspaso a un gestor humano con resumen.
+[![tests](https://github.com/kenethruizgtz/agente-siniestros-demo/actions/workflows/tests.yml/badge.svg)](https://github.com/kenethruizgtz/agente-siniestros-demo/actions/workflows/tests.yml)
+![python](https://img.shields.io/badge/python-3.12-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
 
-## Cómo se ejecuta
+> [Versión en español](README.es.md)
 
-```bash
-ant auth login        # o define ANTHROPIC_API_KEY
-uv run uvicorn app:app --port 8765
-uv run pytest -q      # 12 pruebas sin red
-uv run python -m evals.ejecutar   # 50 conversaciones contra Claude; escribe resultados/metricas.json
+A customer-service agent for a fictional Spanish insurer (Seguros Atlántico). It opens claims, reports claim status and answers policy questions, and it hands the customer to a human agent when it should.
+
+The hard part is not the chat. It is making the agent **safe to put in front of customers**: business rules that cannot be talked around, personal data that never reaches the model, and a measured answer to "how often is it right?".
+
+## Results
+
+50 scripted conversations against `claude-opus-5-5` (effort `low`), 14 Dec 2026:
+
+| Metric | Value |
+|---|---|
+| Expected outcome reached | **50 / 50** |
+| Containment (resolved without a human, in scope) | 70 % — the ceiling: 12 of the 40 in-scope cases *must not* be resolved (no coverage, unpaid policy, ID mismatch) |
+| Handoff rate | 16 % |
+| PII leaks to the model | **0** |
+| Tokens per conversation | ~4,300 (≈ $0.04) |
+| Mean latency per conversation | 7.8 s |
+
+**What changed between runs.** The first run scored 88 %. Five of the six failures had the same cause: the agent had all five fields needed to open a claim but kept asking for a longer description. The sixth was a badly written test case. One prompt change ("what the customer already said is enough description; open the claim in that turn") took it to 100 %.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Customer message] --> M[PII vault<br/>DNI, phone, IBAN, policy → placeholders]
+    M --> R[Router<br/>structured output: intent + confidence]
+    R --> P{Policy in code}
+    P -->|low confidence twice,<br/>repeated request,<br/>asks for a person| H[Human handoff<br/>with summary]
+    P -->|out of scope| G[Guardrail reply]
+    P -->|claim intents| S1[Claims specialist]
+    P -->|policy intents| S2[Policy specialist]
+    S1 & S2 -->|tool calls with placeholders| T[Insurer API<br/>placeholders resolved locally]
+    S1 & S2 -->|6 steps without closing,<br/>tool asks for review| H
 ```
 
-## Decisiones
+## Design decisions
 
-- **Las reglas de traspaso viven en código, no en el prompt.** Hay traspaso cuando:
-  - el cliente pide una persona;
-  - el router duda dos veces seguidas (confianza < 0,6);
-  - el cliente repite la misma petición sin resolverse;
-  - el especialista no cierra en 6 pasos;
-  - el modelo rechaza la petición;
-  - una herramienta pide que lo revise un gestor.
-- **Datos personales.** DNI/NIE, teléfono, email, IBAN y número de póliza se sustituyen por marcadores (`[DNI_1]`) antes de cada llamada al LLM. Las herramientas resuelven el marcador en local. Cada payload se audita y el panel cuenta las fugas.
-- **Lo que no revela el backend.** Con un DNI que no coincide no dice si una póliza existe, para que no se puedan enumerar pólizas ajenas.
-- **Modelo.** Claude Opus 5.5 con esfuerzo `low`: es chat de atención y el router y los resúmenes son tareas cortas. Lleva activado el fallback de servidor ante rechazos.
+- **Handoff rules live in code, not in the prompt.** The agent hands off when the customer asks for a person, when the router is unsure twice in a row (confidence < 0.6), when the same request repeats unresolved, when a specialist does not finish in 6 steps, when the model refuses, or when a tool flags the case for review. Rules in code are auditable and testable; rules in a prompt are suggestions.
+- **The model never sees personal data in clear text.** DNI/NIE, phone, email, IBAN and policy numbers are replaced with placeholders (`[DNI_1]`) before every LLM call. Tools resolve them locally. Every payload is audited and the dashboard counts leaks.
+- **The backend does not leak existence.** With a DNI that does not match, it does not reveal whether a policy exists, so other people's policies cannot be enumerated.
+- **Small effort, big model.** Customer chat, routing and summaries are short tasks, so `effort=low` keeps latency and cost down without losing accuracy on the eval set.
 
-## Cumplimiento (RGPD y AI Act)
+## Compliance notes (GDPR and EU AI Act)
 
-- **Categoría de riesgo en el AI Act.** Un chatbot de atención no es "alto riesgo" según el Anexo III. Ese anexo sí incluye la evaluación de riesgos y la fijación de precios en seguros de vida y salud, que este agente no hace. Aplica la obligación de transparencia del art. 50: el cliente debe saber que habla con una IA, y el primer mensaje lo dice.
-- **Minimización (RGPD art. 5.1.c).** El modelo nunca recibe datos identificativos en claro. La bóveda de marcadores vive solo en memoria y solo dura lo que dura la conversación.
-- **Conservación.** En producción las transcripciones (ya enmascaradas) se borrarían a los 30 días. En esta demo no se persiste nada.
-- **Supervisión humana.** Siempre hay salida a un gestor, con resumen para que el cliente no tenga que repetir nada.
+- A customer-service chatbot is not "high risk" under Annex III of the AI Act (that annex covers risk assessment and pricing in life and health insurance, which this agent does not do). Article 50 transparency applies: the first message says the customer is talking to an AI.
+- Data minimisation (GDPR art. 5.1.c): identifiers never reach the model; the placeholder vault lives in memory for the length of the conversation only.
+- Human oversight: there is always a way to a human agent, with a summary so the customer does not repeat themselves.
 
-## Resultados (14/12/2026, claude-opus-5-5, esfuerzo low)
+## Run it
 
-| Métrica | Valor |
-|---|---|
-| Acierto sobre lo esperado | 50/50 |
-| Contención (resueltas sin humano, en ámbito) | 70 % (es el máximo posible: 12 de los 40 casos en ámbito *no* deben resolverse: cobertura inexistente, póliza impagada o datos que no cuadran) |
-| Tasa de traspaso | 16 % |
-| Fugas de datos personales al modelo | 0 |
-| Tokens / conversación | ~4.300 (≈ 0,04 $) |
-| Latencia media por conversación | 7,8 s |
+```bash
+ant auth login                      # or export ANTHROPIC_API_KEY
+uv run uvicorn app:app --port 8765  # chat UI + metrics dashboard
+uv run pytest -q                    # 12 offline tests, model replaced by scripted responses
+uv run python -m evals.ejecutar     # 50 live conversations → resultados/metricas.json
+```
 
-**Iteración que se ve en la demo.** La primera pasada dio un acierto del 88 %. En 5 de los 6 fallos el agente no abría el parte aunque tenía los cinco datos, porque pedía más descripción de la necesaria. El otro fallo era un caso de prueba mal escrito. Bastó un cambio en el prompt ("lo que el cliente ya ha contado basta como descripción; abre el parte en ese turno") para llegar al 100 %.
+## Project layout
+
+```
+agente/nucleo.py   router, specialists, handoff policy
+agente/pii.py      placeholder vault and leak detector
+agente/datos.py    simulated insurer backend (policies, claims)
+evals/             50 cases and the runner
+tests/             offline tests
+app.py             FastAPI app: /api/chat, /api/metricas
+```
+
+## Limitations and next steps
+
+- The backend is simulated; a real integration needs idempotent claim creation and retries.
+- The eval set is written by me. Next: sample real (anonymised) transcripts and add an LLM judge calibrated against human labels for tone and clarity.
+- Traces are logged to stdout; next is OpenTelemetry export so cost and latency show per step.
